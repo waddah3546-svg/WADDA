@@ -1,0 +1,1807 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>إدارة رواتب العمال والفروع</title>
+    <meta name="theme-color" content="#0f172a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="./manifest.json?v=3">
+    <link rel="icon" type="image/png" href="./icon-192.png?v=3">
+    <link rel="apple-touch-icon" href="./icon-192.png?v=3">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        // جلب البيانات من رابط Google Sheets مع تخطي قيود CORS عبر JSONP تلقائياً عند الحاجة
+        function fetchGoogleSheetJSONP(url, timeoutMs = 12000) {
+            return new Promise((resolve, reject) => {
+                const cbName = 'gs_cb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+                const script = document.createElement('script');
+                const timer = setTimeout(() => {
+                    cleanup();
+                    reject(new Error('انتهت مهلة الاتصال بالرابط'));
+                }, timeoutMs);
+
+                function cleanup() {
+                    clearTimeout(timer);
+                    try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+                    if (script.parentNode) script.parentNode.removeChild(script);
+                }
+
+                window[cbName] = function (data) {
+                    cleanup();
+                    resolve(data);
+                };
+
+                script.onerror = function () {
+                    cleanup();
+                    reject(new Error('تعذر تحميل الرابط — تأكد من دعم callback أو صلاحية Anyone'));
+                };
+
+                const sep = url.includes('?') ? '&' : '?';
+                script.src = `${url}${sep}callback=${cbName}&t=${Date.now()}`;
+                document.body.appendChild(script);
+            });
+        }
+
+        async function smartFetchSheetData(url) {
+            try {
+                const fetchUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+                const res = await fetch(fetchUrl, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const rawText = await res.text();
+                return rawText && rawText.trim() ? JSON.parse(rawText) : {};
+            } catch (fetchErr) {
+                // إذا منع المتصفح/الـ CORS الطلب العادي، نحاول تلقائياً عبر JSONP
+                return await fetchGoogleSheetJSONP(url);
+            }
+        }
+    </script>
+    <style>
+        body {
+            font-family: 'Tajawal', sans-serif;
+            background-color: #f8fafc;
+            -webkit-tap-highlight-color: transparent;
+        }
+        ::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+        .fade-in {
+            animation: fadeIn 0.25s ease-in-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @media (max-width: 1023px) {
+            main {
+                padding-bottom: 5.5rem !important;
+            }
+        }
+    </style>
+</head>
+<body class="text-slate-800 antialiased min-h-screen flex flex-col lg:flex-row">
+
+    <!-- شاشة تسجيل الدخول (Login Overlay) -->
+    <div id="loginOverlay" class="fixed inset-0 z-[100] bg-slate-900 flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl w-full max-w-md p-6 sm:p-8 shadow-2xl fade-in space-y-6">
+            <div class="text-center space-y-2">
+                <div class="w-16 h-16 rounded-2xl bg-indigo-600 text-white flex items-center justify-center text-3xl mx-auto shadow-lg">
+                    <i class="fa-solid fa-wallet"></i>
+                </div>
+                <h2 class="text-2xl font-extrabold text-slate-800">إدارة رواتب العمال والفروع</h2>
+                <p class="text-xs text-slate-500">سجّل الدخول بحساب الإدارة الرئيسي أو بحساب فرعك</p>
+            </div>
+            <form id="loginForm" onsubmit="handleLogin(event)" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1.5">اسم المستخدم</label>
+                    <input id="loginUser" type="text" required placeholder="مثال: admin أو branch1" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1.5">كلمة المرور</label>
+                    <input id="loginPass" type="password" required placeholder="••••" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div id="loginError" class="hidden text-xs font-bold text-rose-600 bg-rose-50 p-3 rounded-xl text-center"></div>
+                <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl text-sm font-bold shadow-lg transition">
+                    <i class="fa-solid fa-right-to-bracket ml-1.5"></i> دخول للنظام
+                </button>
+            </form>
+            <div class="pt-4 border-t border-slate-100 space-y-2">
+                <label class="block text-xs font-bold text-slate-600">رابط الربط بـ Google Sheets (يجلب البيانات تلقائياً عند اللصق)</label>
+                <div class="flex gap-2">
+                    <input id="loginWebhookUrl" type="url" oninput="autoFetchOnUrlInput('login')" onpaste="setTimeout(() => autoFetchOnUrlInput('login'), 50)" placeholder="https://script.google.com/macros/s/....../exec" class="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <button type="button" onclick="syncAccountsFromLogin()" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shrink-0 flex items-center gap-1.5 shadow-sm transition">
+                        <i class="fa-solid fa-cloud-arrow-down"></i> جلب
+                    </button>
+                </div>
+                <div id="loginSyncStatus" class="text-[11px] text-slate-500 text-center"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- القائمة الجانبية (Desktop Sidebar) -->
+    <aside class="hidden lg:flex lg:flex-col lg:w-72 bg-slate-900 text-white shrink-0 shadow-xl sticky top-0 h-screen">
+        <div class="p-6 border-b border-slate-800 flex items-center gap-3">
+            <div class="w-11 h-11 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-lg">
+                <i class="fa-solid fa-wallet text-xl"></i>
+            </div>
+            <div>
+                <h1 class="font-bold text-lg leading-tight">إدارة الرواتب</h1>
+                <p id="sidebarUserBadge" class="text-xs text-emerald-400 font-semibold">الحساب الرئيسي</p>
+            </div>
+        </div>
+
+        <nav class="flex-1 p-4 space-y-1.5 overflow-y-auto">
+            <button onclick="switchTab('dashboard')" data-tab="dashboard" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all bg-indigo-600 text-white">
+                <i class="fa-solid fa-chart-pie w-5 text-center"></i>
+                <span>لوحة التحكم والرسومات</span>
+            </button>
+            <button onclick="switchTab('workers')" data-tab="workers" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all text-slate-300 hover:bg-slate-800 hover:text-white">
+                <i class="fa-solid fa-users w-5 text-center"></i>
+                <span>بيانات العمال والفروع</span>
+            </button>
+            <button onclick="switchTab('withdrawals')" data-tab="withdrawals" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all text-slate-300 hover:bg-slate-800 hover:text-white">
+                <i class="fa-solid fa-hand-holding-dollar w-5 text-center"></i>
+                <span>إدخال السحبيات والخصومات</span>
+            </button>
+            <button onclick="switchTab('payroll')" data-tab="payroll" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all text-slate-300 hover:bg-slate-800 hover:text-white">
+                <i class="fa-solid fa-file-invoice-dollar w-5 text-center"></i>
+                <span>مسير الرواتب والتسوية</span>
+            </button>
+            <button onclick="switchTab('export')" data-tab="export" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all text-slate-300 hover:bg-slate-800 hover:text-white">
+                <i class="fa-solid fa-file-excel w-5 text-center"></i>
+                <span>التصدير و Google Sheets</span>
+            </button>
+            <button onclick="switchTab('settings')" data-tab="settings" class="nav-btn admin-only w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all text-slate-300 hover:bg-slate-800 hover:text-white">
+                <i class="fa-solid fa-cloud-arrow-up w-5 text-center"></i>
+                <span>الحسابات والربط السحابي</span>
+            </button>
+        </nav>
+
+        <div class="p-4 border-t border-slate-800 space-y-2">
+            <button onclick="logout()" class="w-full text-xs py-2 px-3 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-200 transition flex items-center justify-center gap-1.5 font-bold">
+                <i class="fa-solid fa-right-from-bracket"></i> تسجيل خروج
+            </button>
+            <div class="bg-slate-800/70 rounded-xl p-3 text-xs text-slate-300">
+                <div class="flex items-center gap-2 font-semibold mb-1">
+                    <span id="connLightDesktop" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+                    <span id="syncStatusLabel">غير مرتبط بالسحابة</span>
+                </div>
+                <p class="text-slate-400">يتم حفظ البيانات محلياً ومزامنتها عند الربط.</p>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="confirmClearAll()" class="admin-only flex-1 text-xs py-2 px-2 rounded-lg bg-rose-900/50 hover:bg-rose-800/70 text-rose-200 transition">
+                    <i class="fa-solid fa-trash ml-1"></i> مسح الكل
+                </button>
+            </div>
+        </div>
+    </aside>
+
+    <!-- الشريط العلوي للجوال (Mobile Header) -->
+    <header class="lg:hidden bg-slate-900 text-white p-4 sticky top-0 z-30 shadow-md">
+        <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center">
+                    <i class="fa-solid fa-wallet"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-base leading-none flex items-center gap-1.5">
+                        <span>إدارة الرواتب</span>
+                        <span id="connLightMobile" class="w-2.5 h-2.5 rounded-full bg-slate-500 inline-block" title="حالة الاتصال بـ Google Sheets"></span>
+                    </h1>
+                    <span id="connTextMobile" class="text-[10px] text-slate-400">غير مرتبط</span>
+                </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <button id="installAppBtn" onclick="installPWA()" class="hidden px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shadow">
+                    <i class="fa-solid fa-download"></i> تثبيت
+                </button>
+                <button onclick="syncAllNow()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 shadow">
+                    <i class="fa-solid fa-rotate"></i> مزامنة
+                </button>
+                <button onclick="toggleMobileMenu()" class="p-2 rounded-lg bg-slate-800 text-slate-200">
+                    <i class="fa-solid fa-bars text-lg"></i>
+                </button>
+            </div>
+        </div>
+        <!-- قائمة الجوال المنسدلة -->
+        <nav id="mobileMenu" class="hidden mt-4 pt-3 border-t border-slate-800 grid grid-cols-2 gap-2">
+            <button onclick="switchTab('dashboard'); toggleMobileMenu()" data-tab="dashboard" class="nav-btn-mob flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs font-medium bg-indigo-600 text-white">
+                <i class="fa-solid fa-chart-pie"></i> لوحة التحكم
+            </button>
+            <button onclick="switchTab('workers'); toggleMobileMenu()" data-tab="workers" class="nav-btn-mob flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200">
+                <i class="fa-solid fa-users"></i> العمال والفروع
+            </button>
+            <button onclick="switchTab('export'); toggleMobileMenu()" data-tab="export" class="nav-btn-mob flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200">
+                <i class="fa-solid fa-file-excel"></i> التصدير
+            </button>
+            <button onclick="switchTab('settings'); toggleMobileMenu()" data-tab="settings" class="nav-btn-mob admin-only flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200">
+                <i class="fa-solid fa-cloud-arrow-up"></i> الحسابات والربط
+            </button>
+            <button onclick="logout()" class="col-span-2 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-bold bg-rose-900/60 text-rose-200">
+                <i class="fa-solid fa-right-from-bracket"></i> تسجيل خروج
+            </button>
+        </nav>
+    </header>
+
+    <!-- المحتوى الرئيسي -->
+    <main class="flex-1 p-4 md:p-6 lg:p-8 max-w-full overflow-x-hidden">
+        <!-- رسالة التنبيه (Toast Notification) -->
+        <div id="toast" class="fixed bottom-5 left-5 z-50 hidden transform transition-all duration-300">
+            <div class="bg-slate-900 text-white px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 text-sm font-medium border border-slate-700">
+                <i id="toastIcon" class="fa-solid fa-circle-check text-emerald-400 text-lg"></i>
+                <span id="toastMsg">تم الحفظ بنجاح</span>
+            </div>
+        </div>
+
+        <!-- ==================== 1. قسم لوحة التحكم والرسومات البيانية ==================== -->
+        <section id="tab-dashboard" class="tab-section fade-in space-y-4 sm:space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <h2 class="text-xl sm:text-2xl font-bold text-slate-800">لوحة التحكم والرسومات التوضيحية</h2>
+                    <p class="text-xs sm:text-sm text-slate-500 mt-0.5">نظرة شاملة على رواتب العمال، السحبيات، المتبقي والمطلوب عبر الفروع</p>
+                </div>
+                <div class="flex items-center gap-2 w-full sm:w-auto">
+                    <select id="dashBranchFilter" onchange="renderDashboard()" class="flex-1 sm:flex-none bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <option value="ALL">جميع الفروع</option>
+                    </select>
+                    <button onclick="syncAllNow()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold shadow-sm transition flex items-center gap-1.5 shrink-0" title="جلب وإرسال البيانات مع Google Sheets">
+                        <i class="fa-solid fa-rotate"></i>
+                        <span>مزامنة</span>
+                    </button>
+                    <button onclick="switchTab('withdrawals')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold shadow-sm transition flex items-center gap-1.5 shrink-0">
+                        <i class="fa-solid fa-plus"></i>
+                        <span>تسجيل سحبة</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- بطاقات المؤشرات الرئيسية (KPIs) -->
+            <div class="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4">
+                <div class="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-100 shadow-sm">
+                    <div class="flex items-center justify-between mb-2 sm:mb-3">
+                        <span class="text-[11px] sm:text-xs font-semibold text-slate-500">عدد العمال</span>
+                        <div class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center text-xs sm:text-sm"><i class="fa-solid fa-users"></i></div>
+                    </div>
+                    <div id="kpiWorkers" class="text-lg sm:text-2xl font-extrabold text-slate-800">0</div>
+                    <div id="kpiBranchesCount" class="text-[10px] sm:text-xs text-slate-400 mt-1 truncate">في 0 فروع</div>
+                </div>
+
+                <div class="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-100 shadow-sm">
+                    <div class="flex items-center justify-between mb-2 sm:mb-3">
+                        <span class="text-[11px] sm:text-xs font-semibold text-slate-500">المستحقات</span>
+                        <div class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-xs sm:text-sm"><i class="fa-solid fa-coins"></i></div>
+                    </div>
+                    <div id="kpiTotalEarned" class="text-base sm:text-2xl font-extrabold text-indigo-700">0 ر.س</div>
+                    <div class="text-[10px] sm:text-xs text-slate-400 mt-1">الأساسي + البدلات</div>
+                </div>
+
+                <div class="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-100 shadow-sm">
+                    <div class="flex items-center justify-between mb-2 sm:mb-3">
+                        <span class="text-[11px] sm:text-xs font-semibold text-slate-500">السحبيات</span>
+                        <div class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-xs sm:text-sm"><i class="fa-solid fa-hand-holding-dollar"></i></div>
+                    </div>
+                    <div id="kpiTotalWithdrawals" class="text-base sm:text-2xl font-extrabold text-amber-600">0 ر.س</div>
+                    <div id="kpiWithdrawalsCount" class="text-[10px] sm:text-xs text-slate-400 mt-1">0 عملية مسجلة</div>
+                </div>
+
+                <div class="bg-white rounded-2xl p-3.5 sm:p-5 border border-emerald-100 shadow-sm bg-gradient-to-br from-white to-emerald-50/40">
+                    <div class="flex items-center justify-between mb-2 sm:mb-3">
+                        <span class="text-[11px] sm:text-xs font-semibold text-emerald-700">الباقي للعمال</span>
+                        <div class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-xs sm:text-sm"><i class="fa-solid fa-circle-check"></i></div>
+                    </div>
+                    <div id="kpiTotalRemaining" class="text-base sm:text-2xl font-extrabold text-emerald-700">0 ر.س</div>
+                    <div class="text-[10px] sm:text-xs text-emerald-600/80 mt-1">مستحقة الدفع</div>
+                </div>
+
+                <div class="col-span-2 sm:col-span-1 bg-white rounded-2xl p-3.5 sm:p-5 border border-rose-100 shadow-sm bg-gradient-to-br from-white to-rose-50/40">
+                    <div class="flex items-center justify-between mb-2 sm:mb-3">
+                        <span class="text-[11px] sm:text-xs font-semibold text-rose-700">المطلوب على العمال (عليه)</span>
+                        <div class="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center text-xs sm:text-sm"><i class="fa-solid fa-triangle-exclamation"></i></div>
+                    </div>
+                    <div class="flex items-baseline justify-between sm:block">
+                        <div id="kpiTotalOwed" class="text-lg sm:text-2xl font-extrabold text-rose-700">0 ر.س</div>
+                        <div id="kpiOwedWorkersCount" class="text-[10px] sm:text-xs text-rose-600/80 mt-1">0 عمال عليهم رصيد</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- الرسومات البيانية -->
+            <div class="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6">
+                <!-- رسم بياني: مقارنة لكل عامل -->
+                <div class="xl:col-span-2 bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm">
+                    <div class="flex items-center justify-between mb-3 sm:mb-4">
+                        <div>
+                            <h3 class="font-bold text-sm sm:text-base text-slate-800">كم للعامل مقابل السحبيات والمتبقي/المطلوب</h3>
+                            <p class="text-[11px] sm:text-xs text-slate-500">اسحب جانبياً في الهاتف لرؤية باقي العمال</p>
+                        </div>
+                    </div>
+                    <div class="overflow-x-auto pb-2">
+                        <div id="workerChartWrapper" class="relative h-72 sm:h-80 min-w-[320px] w-full">
+                            <canvas id="workerChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- رسم دائري: توزيع السحبيات حسب النوع -->
+                <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm">
+                    <div class="mb-3 sm:mb-4">
+                        <h3 class="font-bold text-sm sm:text-base text-slate-800">توزيع السحبيات حسب النوع</h3>
+                        <p class="text-[11px] sm:text-xs text-slate-500">عجز، سحبية نقدية، أغراض من المحل، تحويل</p>
+                    </div>
+                    <div class="relative h-56 sm:h-64 w-full flex items-center justify-center">
+                        <canvas id="typeChart"></canvas>
+                    </div>
+                    <div id="typeSummaryList" class="mt-3 sm:mt-4 grid grid-cols-2 gap-2 text-[11px] sm:text-xs"></div>
+                </div>
+            </div>
+
+            <!-- رسم بياني: إجمالي الرواتب والسحبيات لكل فرع -->
+            <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm">
+                <div class="mb-3 sm:mb-4">
+                    <h3 class="font-bold text-sm sm:text-base text-slate-800">ملخص الرواتب والسحبيات حسب الفرع</h3>
+                    <p class="text-[11px] sm:text-xs text-slate-500">مقارنة الأداء المالي والرواتب عبر الفروع</p>
+                </div>
+                <div class="relative h-64 sm:h-72 w-full">
+                    <canvas id="branchChart"></canvas>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== 2. قسم بيانات العمال والفروع ==================== -->
+        <section id="tab-workers" class="tab-section hidden fade-in space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <h2 class="text-2xl font-bold text-slate-800">بيانات العمال والفروع</h2>
+                    <p class="text-sm text-slate-500 mt-0.5">إضافة وتعديل وحذف العمال وإدارة قائمة الفروع</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="openBranchModal()" class="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-xl text-sm font-semibold shadow-sm transition flex items-center gap-2">
+                        <i class="fa-solid fa-building"></i>
+                        <span>إدارة الفروع</span>
+                    </button>
+                    <button onclick="openWorkerModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl text-sm font-semibold shadow-sm transition flex items-center gap-2">
+                        <i class="fa-solid fa-user-plus"></i>
+                        <span>إضافة عامل جديد</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- أدوات البحث والتصفية -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex flex-col sm:flex-row gap-3">
+                <div class="relative flex-1">
+                    <i class="fa-solid fa-magnifying-glass absolute right-3.5 top-3 text-slate-400"></i>
+                    <input id="workerSearch" oninput="renderWorkersTable()" type="text" placeholder="ابحث باسم العامل أو رقم العامل أو المسمى الوظيفي..." class="w-full pr-10 pl-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <select id="workerBranchFilter" onchange="renderWorkersTable()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <option value="ALL">جميع الفروع</option>
+                </select>
+            </div>
+
+            <!-- جدول بيانات العمال -->
+            <div class="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-right">
+                        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs font-bold">
+                            <tr>
+                                <th class="px-4 py-3.5">الرقم</th>
+                                <th class="px-4 py-3.5">الاسم الكامل</th>
+                                <th class="px-4 py-3.5">المسمى الوظيفي</th>
+                                <th class="px-4 py-3.5">الفرع / الموقع</th>
+                                <th class="px-4 py-3.5">الراتب الأساسي</th>
+                                <th class="px-4 py-3.5">البدلات</th>
+                                <th class="px-4 py-3.5">إجمالي الثابت</th>
+                                <th class="px-4 py-3.5">الحالة</th>
+                                <th class="px-4 py-3.5 text-center">إجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody id="workersTableBody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== 3. قسم إدخال السحبيات والخصومات ==================== -->
+        <section id="tab-withdrawals" class="tab-section hidden fade-in space-y-6">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-800">إدخال السحبيات والخصومات</h2>
+                <p class="text-sm text-slate-500 mt-0.5">سجّل السحبيات مع تحديد نوعها بدقة (عجز، سحبية نقدية، أغراض من المحل، تحويل)</p>
+            </div>
+
+            <!-- نموذج إدخال سحبة جديدة -->
+            <form id="withdrawalForm" onsubmit="saveWithdrawal(event)" class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm space-y-4">
+                <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    <i class="fa-solid fa-plus-circle text-indigo-600"></i>
+                    <span>تسجيل سحبة أو خصم جديد</span>
+                </h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div class="lg:col-span-2">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">اختر العامل</label>
+                        <select id="wWorkerId" required onchange="updateSelectedWorkerHint()" class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+                        <p id="selectedWorkerHint" class="text-xs text-slate-500 mt-1.5"></p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">التاريخ</label>
+                        <input id="wDate" type="date" required class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">المبلغ (ر.س)</label>
+                        <input id="wAmount" type="number" step="0.01" min="0.01" required placeholder="مثال: 500" class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-2">نوع السحبة</label>
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <label class="cursor-pointer">
+                            <input type="radio" name="wType" value="عجز" checked class="peer sr-only">
+                            <div class="p-3 rounded-xl border-2 border-slate-200 text-center transition peer-checked:border-rose-500 peer-checked:bg-rose-50 peer-checked:text-rose-700 hover:bg-slate-50">
+                                <i class="fa-solid fa-circle-exclamation text-rose-500 text-lg mb-1 block"></i>
+                                <span class="text-xs font-bold">عجز</span>
+                            </div>
+                        </label>
+                        <label class="cursor-pointer">
+                            <input type="radio" name="wType" value="سحبية نقدية" class="peer sr-only">
+                            <div class="p-3 rounded-xl border-2 border-slate-200 text-center transition peer-checked:border-amber-500 peer-checked:bg-amber-50 peer-checked:text-amber-700 hover:bg-slate-50">
+                                <i class="fa-solid fa-money-bill-wave text-amber-500 text-lg mb-1 block"></i>
+                                <span class="text-xs font-bold">سحبية نقدية</span>
+                            </div>
+                        </label>
+                        <label class="cursor-pointer">
+                            <input type="radio" name="wType" value="أغراض من المحل" class="peer sr-only">
+                            <div class="p-3 rounded-xl border-2 border-slate-200 text-center transition peer-checked:border-purple-500 peer-checked:bg-purple-50 peer-checked:text-purple-700 hover:bg-slate-50">
+                                <i class="fa-solid fa-bag-shopping text-purple-500 text-lg mb-1 block"></i>
+                                <span class="text-xs font-bold">أغراض من المحل</span>
+                            </div>
+                        </label>
+                        <label class="cursor-pointer">
+                            <input type="radio" name="wType" value="تحويل" class="peer sr-only">
+                            <div class="p-3 rounded-xl border-2 border-slate-200 text-center transition peer-checked:border-sky-500 peer-checked:bg-sky-50 peer-checked:text-sky-700 hover:bg-slate-50">
+                                <i class="fa-solid fa-building-columns text-sky-500 text-lg mb-1 block"></i>
+                                <span class="text-xs font-bold">تحويل</span>
+                            </div>
+                        </label>
+                        <label class="cursor-pointer">
+                            <input type="radio" name="wType" value="سلفة تراكمية" class="peer sr-only">
+                            <div class="p-3 rounded-xl border-2 border-slate-200 text-center transition peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:text-indigo-700 hover:bg-slate-50">
+                                <i class="fa-solid fa-layer-group text-indigo-500 text-lg mb-1 block"></i>
+                                <span class="text-xs font-bold">سلفة تراكمية</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="flex flex-col sm:flex-row gap-3 items-end">
+                    <div class="flex-1 w-full">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">ملاحظات / وصف</label>
+                        <input id="wNote" type="text" placeholder="مثال: عجز جرد الصندوق أو تحويل لحساب العائلة..." class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <button type="submit" class="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold shadow-sm transition flex items-center justify-center gap-2 shrink-0">
+                        <i class="fa-solid fa-floppy-disk"></i>
+                        <span>حفظ السحبة</span>
+                    </button>
+                </div>
+            </form>
+
+            <!-- فلاتر سجل السحبيات -->
+            <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select id="wfWorker" onchange="renderWithdrawalsTable()" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm">
+                    <option value="ALL">جميع العمال</option>
+                </select>
+                <select id="wfBranch" onchange="renderWithdrawalsTable()" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm">
+                    <option value="ALL">جميع الفروع</option>
+                </select>
+                <select id="wfType" onchange="renderWithdrawalsTable()" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm">
+                    <option value="ALL">جميع أنواع السحبيات</option>
+                    <option value="عجز">عجز</option>
+                    <option value="سحبية نقدية">سحبية نقدية</option>
+                    <option value="أغراض من المحل">أغراض من المحل</option>
+                    <option value="تحويل">تحويل</option>
+                    <option value="سلفة تراكمية">سلفة تراكمية</option>
+                    <option value="خصم من السلفة">خصم من السلفة</option>
+                </select>
+            </div>
+
+            <!-- جدول سجل السحبيات -->
+            <div class="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-right">
+                        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs font-bold">
+                            <tr>
+                                <th class="px-4 py-3.5">التاريخ</th>
+                                <th class="px-4 py-3.5">العامل</th>
+                                <th class="px-4 py-3.5">الفرع</th>
+                                <th class="px-4 py-3.5">نوع السحبة</th>
+                                <th class="px-4 py-3.5">المبلغ</th>
+                                <th class="px-4 py-3.5">ملاحظات</th>
+                                <th class="px-4 py-3.5 text-center">حذف</th>
+                            </tr>
+                        </thead>
+                        <tbody id="withdrawalsTableBody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== 4. قسم مسير الرواتب والتسوية ==================== -->
+        <section id="tab-payroll" class="tab-section hidden fade-in space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                    <h2 class="text-2xl font-bold text-slate-800">مسير الرواتب والتسوية النهائية</h2>
+                    <p class="text-sm text-slate-500 mt-0.5">حساب تلقائي يوضح كم للعامل، إجمالي سحبياته، مخزون السلف التراكمي، والرصيد النهائي (باقي له / عليه مطلوب)</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <select id="payrollBranchFilter" onchange="renderPayrollTable()" class="bg-white border border-slate-200 rounded-xl px-4 py-2 text-sm font-medium shadow-sm">
+                        <option value="ALL">جميع الفروع</option>
+                    </select>
+                    <select id="payrollSort" onchange="renderPayrollTable()" class="bg-white border border-slate-200 rounded-xl px-4 py-2 text-sm font-medium shadow-sm">
+                        <option value="DEFAULT">الترتيب الافتراضي</option>
+                        <option value="DESC">المستحقات: من الأكثر إلى الأقل</option>
+                        <option value="ASC">المستحقات: من الأقل إلى الأكثر</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-right">
+                        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs font-bold">
+                            <tr>
+                                <th class="px-4 py-3.5">العامل والفرع</th>
+                                <th class="px-4 py-3.5">المستحقات (للعامل)</th>
+                                <th class="px-4 py-3.5">عمل إضافي / مكافأة</th>
+                                <th class="px-4 py-3.5">أيام الغياب (الخصم)</th>
+                                <th class="px-4 py-3.5">تفصيل السحبيات</th>
+                                <th class="px-4 py-3.5">مخزون السلف التراكمي</th>
+                                <th class="px-4 py-3.5">إجمالي السحبيات</th>
+                                <th class="px-4 py-3.5">الرصيد النهائي</th>
+                                <th class="px-4 py-3.5 text-center">إجراءات وحالة الصرف</th>
+                            </tr>
+                        </thead>
+                        <tbody id="payrollTableBody" class="divide-y divide-slate-100"></tbody>
+                        <tfoot id="payrollTableFoot" class="bg-slate-900 text-white font-bold text-xs"></tfoot>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== 5. قسم التصدير و Google Sheets ==================== -->
+        <section id="tab-export" class="tab-section hidden fade-in space-y-6">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-800">التصدير والتوافق مع Google Sheets / Excel</h2>
+                <p class="text-sm text-slate-500 mt-0.5">صدّر ملفات CSV بترميز UTF-8 مع BOM لدعم اللغة العربية بشكل سليم، أو انسخ الصفوف مباشرة للصقها في جدول "إدارة رواتب العمال"</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm flex flex-col justify-between space-y-4">
+                    <div>
+                        <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-2xl mb-3">
+                            <i class="fa-solid fa-users"></i>
+                        </div>
+                        <h3 class="font-bold text-slate-800">بيانات العمال</h3>
+                        <p class="text-xs text-slate-500 mt-1">تصدير سجل جميع العمال والرواتب الأساسية والبدلات والآيبان بصيغة CSV.</p>
+                    </div>
+                    <button onclick="exportWorkersCSV()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-download"></i> تحميل CSV
+                    </button>
+                </div>
+
+                <div class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm flex flex-col justify-between space-y-4">
+                    <div>
+                        <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl mb-3">
+                            <i class="fa-solid fa-file-invoice-dollar"></i>
+                        </div>
+                        <h3 class="font-bold text-slate-800">مسير الرواتب الشهري</h3>
+                        <p class="text-xs text-slate-500 mt-1">تصدير المسير النهائي شامل المستحقات، السحبيات، والمتبقي أو المطلوب.</p>
+                    </div>
+                    <div class="flex flex-col gap-2">
+                        <button onclick="exportPayrollCSV()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-download"></i> تحميل CSV
+                        </button>
+                        <button onclick="copyPayrollForSheets()" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-copy"></i> نسخ للصق في Google Sheets
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm flex flex-col justify-between space-y-4">
+                    <div>
+                        <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl mb-3">
+                            <i class="fa-solid fa-hand-holding-dollar"></i>
+                        </div>
+                        <h3 class="font-bold text-slate-800">سجل السحبيات التفصيلي</h3>
+                        <p class="text-xs text-slate-500 mt-1">تصدير كافة عمليات العجز، السحبيات النقدية، أغراض المحل، والتحويلات.</p>
+                    </div>
+                    <button onclick="exportWithdrawalsCSV()" class="w-full bg-amber-500 hover:bg-amber-600 text-white py-2.5 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-download"></i> تحميل CSV
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== 6. قسم الحسابات والربط السحابي (Google Sheets) ==================== -->
+        <section id="tab-settings" class="tab-section hidden fade-in space-y-6">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-800">الحسابات والربط المباشر مع Google Sheets</h2>
+                <p class="text-sm text-slate-500 mt-0.5">أنشئ حساباً مستقلاً لكل فرع واربط التطبيق بجدول جوجل شيت ليتمكن أكثر من شخص من إدخال البيانات ومزامنتها</p>
+            </div>
+
+            <!-- بطاقة الربط السحابي بـ Google Sheets -->
+            <div class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm space-y-4">
+                <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    <i class="fa-solid fa-link text-emerald-600"></i>
+                    <span>رابط الربط السحابي (Google Apps Script Web App URL)</span>
+                </h3>
+                <div class="flex flex-col sm:flex-row gap-2">
+                    <input id="sheetWebhookUrl" type="url" oninput="autoFetchOnUrlInput('settings')" onpaste="setTimeout(() => autoFetchOnUrlInput('settings'), 50)" placeholder="https://script.google.com/macros/s/....../exec" class="flex-1 px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    <button onclick="saveWebhookUrl()" class="bg-slate-800 hover:bg-slate-900 text-white px-5 py-2.5 rounded-xl text-sm font-bold shrink-0">حفظ الرابط</button>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="syncPushToSheets()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                        <i class="fa-solid fa-cloud-arrow-up"></i>
+                        <span>رفع البيانات الآن إلى Google Sheets</span>
+                    </button>
+                    <button onclick="syncPullFromSheets()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 shadow-sm">
+                        <i class="fa-solid fa-cloud-arrow-down"></i>
+                        <span>جلب آخر البيانات من Google Sheets</span>
+                    </button>
+                    <button onclick="copyAppsScriptCode()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2">
+                        <i class="fa-solid fa-code"></i>
+                        <span>نسخ كود Google Apps Script</span>
+                    </button>
+                </div>
+                <p class="text-xs text-slate-500 leading-relaxed">
+                    <b>خطوات الربط السريع:</b> افتح جدول <b>Google Sheets</b> &larr; من القائمة العلوية اختر <b>Extensions (الإضافات)</b> &larr; <b>Apps Script</b> &larr; امسح الكود الموجود والصق الكود المنسوخ بالزر أعلاه &larr; اضغط <b>Deploy</b> &larr; <b>New deployment</b> &larr; اختر النوع <b>Web app</b> واجعل الصلاحية <b>Anyone</b> &larr; انسخ الرابط والصقه في الحقل أعلاه.
+                </p>
+            </div>
+
+            <!-- إدارة حسابات المستخدمين والفروع -->
+            <div class="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm space-y-4">
+                <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    <i class="fa-solid fa-user-shield text-indigo-600"></i>
+                    <span>إدارة حسابات الفروع والحساب الرئيسي</span>
+                </h3>
+                <form onsubmit="addUserAccount(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">اسم المستخدم</label>
+                        <input id="accUsername" type="text" required placeholder="مثال: branch4" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">كلمة المرور</label>
+                        <input id="accPassword" type="text" required placeholder="مثال: 4444" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">الصلاحية / الفرع</label>
+                        <select id="accBranch" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"></select>
+                    </div>
+                    <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white py-2 px-4 rounded-xl text-sm font-bold">إضافة حساب</button>
+                </form>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-right">
+                        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs font-bold">
+                            <tr>
+                                <th class="px-4 py-3">اسم المستخدم</th>
+                                <th class="px-4 py-3">كلمة المرور</th>
+                                <th class="px-4 py-3">نوع الحساب / الفرع المخصص</th>
+                                <th class="px-4 py-3 text-center">حذف</th>
+                            </tr>
+                        </thead>
+                        <tbody id="accountsTableBody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- نافذة إضافة / تعديل عامل (Worker Modal) -->
+    <div id="workerModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl w-full max-w-2xl shadow-2xl fade-in max-h-[90vh] overflow-y-auto">
+            <div class="p-5 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white z-10">
+                <h3 id="workerModalTitle" class="font-bold text-lg text-slate-800">إضافة عامل جديد</h3>
+                <button type="button" onclick="closeWorkerModal()" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <form id="workerForm" onsubmit="saveWorker(event)" class="p-5 space-y-4">
+                <input type="hidden" id="editWorkerId">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">رقم العامل *</label>
+                        <input id="fEmpNo" type="text" required placeholder="مثال: 1006" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">الاسم الكامل *</label>
+                        <input id="fName" type="text" required placeholder="الاسم الثلاثي أو الرباعي" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">المسمى الوظيفي</label>
+                        <input id="fTitle" type="text" placeholder="مثال: كاشير / بائع" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">الفرع / الموقع *</label>
+                        <select id="fBranch" required class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"></select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">رقم الجوال (واتساب)</label>
+                        <input id="fPhone" type="tel" placeholder="05xxxxxxxx" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">تاريخ التعيين</label>
+                        <input id="fHireDate" type="date" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">الحالة</label>
+                        <select id="fStatus" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                            <option value="على رأس العمل">على رأس العمل</option>
+                            <option value="إجازة">إجازة</option>
+                            <option value="موقوف عن العمل">موقوف عن العمل</option>
+                            <option value="منتهي خدماته">منتهي خدماته</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">الراتب الأساسي (ر.س) *</label>
+                        <input id="fBasic" type="number" step="0.01" min="0" required value="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">بدل السكن (ر.س)</label>
+                        <input id="fHousing" type="number" step="0.01" min="0" value="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">بدل المواصلات (ر.س)</label>
+                        <input id="fTransport" type="number" step="0.01" min="0" value="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">بدلات أخرى (ر.س)</label>
+                        <input id="fOtherAllow" type="number" step="0.01" min="0" value="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-indigo-700 mb-1">مخزون السلف التراكمي (ر.س)</label>
+                        <input id="fAdvanceBalance" type="number" step="0.01" min="0" value="0" class="w-full px-3 py-2 bg-indigo-50 border border-indigo-200 rounded-xl text-sm font-bold text-indigo-800">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">رقم الآيبان (IBAN)</label>
+                        <input id="fIban" type="text" placeholder="SA00 0000 0000 0000 0000 0000" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono">
+                    </div>
+                </div>
+                <div class="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                    <button type="button" onclick="closeWorkerModal()" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">إلغاء</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white">حفظ البيانات</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- نافذة إدارة الفروع (Branch Modal) -->
+    <div id="branchModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl w-full max-w-md shadow-2xl fade-in">
+            <div class="p-5 border-b border-slate-100 flex items-center justify-between">
+                <h3 class="font-bold text-lg text-slate-800">إدارة الفروع</h3>
+                <button onclick="closeBranchModal()" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-5 space-y-4">
+                <div class="flex gap-2">
+                    <input id="newBranchName" type="text" placeholder="اسم الفرع الجديد..." class="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm">
+                    <button onclick="addBranch()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold">إضافة</button>
+                </div>
+                <ul id="branchesList" class="divide-y divide-slate-100 max-h-60 overflow-y-auto"></ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- نافذة رمز الحماية لتغيير الكود (PIN Modal) -->
+    <div id="pinModal" class="fixed inset-0 z-[110] hidden bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl w-full max-w-xs shadow-2xl fade-in p-6 text-center space-y-4">
+            <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl mx-auto">
+                <i class="fa-solid fa-lock"></i>
+            </div>
+            <div>
+                <h3 class="font-bold text-slate-800 text-lg">أدخل رمز الحماية</h3>
+                <p id="pinModalDesc" class="text-xs text-slate-500 mt-1">هذا الإجراء محمي برمز الأمان</p>
+            </div>
+            <input id="pinInput" type="password" inputmode="numeric" placeholder="•••" onkeydown="if(event.key==='Enter') confirmPinAction()" class="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center text-lg font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500">
+            <div id="pinError" class="hidden text-xs font-bold text-rose-600 bg-rose-50 py-1.5 rounded-lg">رمز الحماية غير صحيح</div>
+            <div class="flex gap-2">
+                <button type="button" onclick="closePinModal()" class="flex-1 py-2 rounded-xl text-sm font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200">إلغاء</button>
+                <button type="button" onclick="confirmPinAction()" class="flex-1 py-2 rounded-xl text-sm font-bold text-white bg-amber-500 hover:bg-amber-600">تأكيد</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const STORAGE_KEY = 'payroll_app_state_v1';
+        const SESSION_KEY = 'payroll_app_session_v1';
+
+        const TYPE_STYLES = {
+            'عجز': { bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200', icon: 'fa-circle-exclamation', color: '#e11d48' },
+            'سحبية نقدية': { bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', icon: 'fa-money-bill-wave', color: '#f59e0b' },
+            'أغراض من المحل': { bg: 'bg-purple-50', text: 'text-purple-700', border: 'border-purple-200', icon: 'fa-bag-shopping', color: '#9333ea' },
+            'تحويل': { bg: 'bg-sky-50', text: 'text-sky-700', border: 'border-sky-200', icon: 'fa-building-columns', color: '#0284c7' },
+            'سلفة تراكمية': { bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200', icon: 'fa-layer-group', color: '#4f46e5' },
+            'خصم من السلفة': { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', icon: 'fa-circle-minus', color: '#10b981' }
+        };
+
+        let state = {};
+        let currentUser = null;
+        let charts = { worker: null, type: null, branch: null };
+
+        function getDefaultAccounts() {
+            return [
+                { username: 'admin', password: '1234', role: 'admin', branch: 'ALL' }
+            ];
+        }
+
+        // مؤقت للرفع التلقائي إلى Google Sheets بعد أي تعديل (لتجنب تكرار الطلبات السريع)
+        let _autoPushTimer = null;
+        function scheduleAutoPush() {
+            if (!state.sheetWebhookUrl || !state.sheetWebhookUrl.includes('script.google.com/macros/s/')) return;
+            clearTimeout(_autoPushTimer);
+            updateConnectionLight('syncing', 'بانتظار الرفع التلقائي...');
+            _autoPushTimer = setTimeout(() => {
+                syncPushToSheets(true);
+            }, 900);
+        }
+
+        function saveState(autoPush = true) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            if (autoPush) {
+                scheduleAutoPush();
+            }
+        }
+
+        function initCleanState() {
+            state = {
+                branches: ['الفرع الرئيسي'],
+                workers: [],
+                withdrawals: [],
+                overtime: {},
+                absences: {},
+                paidStatus: {},
+                accounts: getDefaultAccounts(),
+                sheetWebhookUrl: 'https://script.google.com/macros/s/AKfycbzt4Ciz3m4wNP20NPoGpPdn6ckmlOELjJ-W3Pl0SbYrQK3ZQ9Mn7vuCdp3p6tOP9CNs/exec'
+            };
+            saveState(false);
+        }
+
+        function loadState() {
+            const saved = localStorage.getItem(STORAGE_KEY);
+            if (saved) {
+                try {
+                    state = JSON.parse(saved);
+                    if (!state.branches || state.branches.length === 0) initCleanState();
+                } catch (e) {
+                    initCleanState();
+                }
+            } else {
+                initCleanState();
+            }
+            if (!state.accounts || state.accounts.length === 0) {
+                state.accounts = getDefaultAccounts();
+                saveState(false);
+            }
+            const defaultUrl = 'https://script.google.com/macros/s/AKfycbzt4Ciz3m4wNP20NPoGpPdn6ckmlOELjJ-W3Pl0SbYrQK3ZQ9Mn7vuCdp3p6tOP9CNs/exec';
+            if (!state.sheetWebhookUrl || state.sheetWebhookUrl.includes('AKfycbzyg8UyNYknhn7uj0YlNZjvFwbguftkEpWQleCa58rmxhwHQgKVn1Kep8pitBFm5b7CGQ')) {
+                state.sheetWebhookUrl = defaultUrl;
+                saveState(false);
+            }
+        }
+
+        // تحديث مؤشر حالة الاتصال بالسحابة في سطح المكتب والجوال
+        function updateConnectionLight(status, label) {
+            const desktopLight = document.getElementById('connLightDesktop');
+            const mobileLight = document.getElementById('connLightMobile');
+            const desktopText = document.getElementById('syncStatusLabel');
+            const mobileText = document.getElementById('connTextMobile');
+
+            const colorMap = {
+                connected: 'bg-emerald-500',
+                syncing: 'bg-amber-400 animate-pulse',
+                error: 'bg-rose-500',
+                disconnected: 'bg-slate-500'
+            };
+            const dotClass = colorMap[status] || colorMap.disconnected;
+
+            if (desktopLight) desktopLight.className = `w-2.5 h-2.5 rounded-full shrink-0 ${dotClass}`;
+            if (mobileLight) mobileLight.className = `w-2.5 h-2.5 rounded-full inline-block ${dotClass}`;
+            if (desktopText && label) desktopText.textContent = label;
+            if (mobileText && label) mobileText.textContent = label;
+        }
+
+        // عرض رسائل التنبيه (Toast)
+        let _toastTimer = null;
+        function showToast(msg, isError = false) {
+            const toast = document.getElementById('toast');
+            const toastMsg = document.getElementById('toastMsg');
+            const toastIcon = document.getElementById('toastIcon');
+            if (!toast || !toastMsg || !toastIcon) return;
+
+            toastMsg.textContent = msg;
+            toastIcon.className = isError
+                ? 'fa-solid fa-circle-exclamation text-rose-400 text-lg'
+                : 'fa-solid fa-circle-check text-emerald-400 text-lg';
+            toast.classList.remove('hidden');
+
+            clearTimeout(_toastTimer);
+            _toastTimer = setTimeout(() => toast.classList.add('hidden'), 3500);
+        }
+
+        // تنسيق الأرقام المالية
+        function fmt(val) {
+            return Number(val || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        }
+
+        function getWorkerFixedTotal(w) {
+            return Number(w.basic || 0) + Number(w.housing || 0) + Number(w.transport || 0) + Number(w.otherAllow || 0);
+        }
+
+        function getWorkerFinance(w) {
+            const isStopped = w.status === 'موقوف عن العمل' || w.status === 'منتهي خدماته';
+            const fixed = isStopped ? 0 : getWorkerFixedTotal(w);
+            const ot = isStopped ? 0 : Number((state.overtime && state.overtime[w.id]) || 0);
+            const absenceDays = isStopped ? 0 : Number((state.absences && state.absences[w.id]) || 0);
+            const dailyRate = getWorkerFixedTotal(w) / 30;
+            const absenceDeduction = absenceDays * dailyRate;
+            const totalEarned = Math.max(0, fixed + ot - absenceDeduction);
+
+            const byType = { 'عجز': 0, 'سحبية نقدية': 0, 'أغراض من المحل': 0, 'تحويل': 0, 'سلفة تراكمية': 0, 'خصم من السلفة': 0 };
+            let totalWithdrawn = 0;
+            (state.withdrawals || []).filter(x => x.workerId === w.id).forEach(x => {
+                const amt = Number(x.amount || 0);
+                if (byType[x.type] !== undefined) byType[x.type] += amt;
+                if (x.type !== 'سلفة تراكمية') totalWithdrawn += amt;
+            });
+
+            const balance = totalEarned - totalWithdrawn;
+            const advanceBalance = Number(w.advanceBalance || 0);
+            return { isStopped, fixed, ot, absenceDays, absenceDeduction, totalEarned, byType, totalWithdrawn, balance, advanceBalance };
+        }
+
+        function switchTab(tabName) {
+            document.querySelectorAll('.tab-section').forEach(el => el.classList.add('hidden'));
+            const target = document.getElementById('tab-' + tabName);
+            if (target) target.classList.remove('hidden');
+
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                const active = btn.dataset.tab === tabName;
+                btn.classList.toggle('bg-indigo-600', active);
+                btn.classList.toggle('text-white', active);
+                btn.classList.toggle('text-slate-300', !active);
+            });
+            document.querySelectorAll('.nav-btn-mob').forEach(btn => {
+                const active = btn.dataset.tab === tabName;
+                btn.classList.toggle('bg-indigo-600', active);
+                btn.classList.toggle('text-white', active);
+                btn.classList.toggle('bg-slate-800', !active);
+                btn.classList.toggle('text-slate-200', !active);
+            });
+
+            if (tabName === 'dashboard') renderDashboard();
+        }
+
+        function toggleMobileMenu() {
+            const menu = document.getElementById('mobileMenu');
+            if (menu) menu.classList.toggle('hidden');
+        }
+
+        function applyUserSession() {
+            const overlay = document.getElementById('loginOverlay');
+            const badge = document.getElementById('sidebarUserBadge');
+            if (!currentUser) {
+                if (overlay) overlay.classList.remove('hidden');
+                return;
+            }
+            if (overlay) overlay.classList.add('hidden');
+            const isAdmin = currentUser.role === 'admin';
+            document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !isAdmin));
+            if (badge) badge.textContent = isAdmin ? 'الحساب الرئيسي (مدير)' : `فرع: ${currentUser.branch}`;
+            const webhookInput = document.getElementById('sheetWebhookUrl');
+            if (webhookInput) webhookInput.value = state.sheetWebhookUrl || '';
+            refreshAll();
+        }
+
+        function handleLogin(e) {
+            e.preventDefault();
+            const user = (document.getElementById('loginUser').value || '').trim();
+            const pass = (document.getElementById('loginPass').value || '').trim();
+            const errEl = document.getElementById('loginError');
+            const found = (state.accounts || []).find(a => a.username === user && a.password === pass);
+            if (!found) {
+                if (errEl) {
+                    errEl.textContent = 'اسم المستخدم أو كلمة المرور غير صحيحة';
+                    errEl.classList.remove('hidden');
+                }
+                return;
+            }
+            if (errEl) errEl.classList.add('hidden');
+            currentUser = found;
+            localStorage.setItem(SESSION_KEY, JSON.stringify(currentUser));
+            applyUserSession();
+            showToast(`أهلاً بك، ${found.username}`);
+        }
+
+        function logout() {
+            currentUser = null;
+            localStorage.removeItem(SESSION_KEY);
+            applyUserSession();
+        }
+
+        function populateDropdowns() {
+            const isBranchUser = currentUser && currentUser.role === 'branch';
+            const branches = isBranchUser ? [currentUser.branch] : (state.branches || []);
+            const bOptsAll = (isBranchUser ? '' : '<option value="ALL">جميع الفروع</option>') +
+                branches.map(b => `<option value="${b}">${b}</option>`).join('');
+
+            ['dashBranchFilter', 'workerBranchFilter', 'wfBranch', 'payrollBranchFilter'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) {
+                    const prev = el.value;
+                    el.innerHTML = bOptsAll;
+                    if (prev && [...el.options].some(o => o.value === prev)) el.value = prev;
+                }
+            });
+
+            const fBranch = document.getElementById('fBranch');
+            if (fBranch) fBranch.innerHTML = branches.map(b => `<option value="${b}">${b}</option>`).join('');
+
+            const accBranch = document.getElementById('accBranch');
+            if (accBranch) {
+                accBranch.innerHTML = '<option value="ALL">مدير رئيسي (جميع الفروع)</option>' +
+                    (state.branches || []).map(b => `<option value="${b}">${b}</option>`).join('');
+            }
+
+            const workers = isBranchUser ? (state.workers || []).filter(w => w.branch === currentUser.branch) : (state.workers || []);
+            const wWorkerId = document.getElementById('wWorkerId');
+            if (wWorkerId) {
+                wWorkerId.innerHTML = workers.length
+                    ? workers.map(w => `<option value="${w.id}">${w.name} (${w.branch})</option>`).join('')
+                    : '<option value="">لا يوجد عمال — أضف عاملاً أولاً</option>';
+            }
+
+            const wfWorker = document.getElementById('wfWorker');
+            if (wfWorker) {
+                wfWorker.innerHTML = '<option value="ALL">جميع العمال</option>' +
+                    workers.map(w => `<option value="${w.id}">${w.name}</option>`).join('');
+            }
+        }
+
+        function renderAccountsTable() {
+            const tbody = document.getElementById('accountsTableBody');
+            if (!tbody) return;
+            tbody.innerHTML = (state.accounts || []).map((a, i) => `
+                <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 font-bold text-slate-800">${a.username}</td>
+                    <td class="px-4 py-3 font-mono text-xs text-slate-600">${a.password}</td>
+                    <td class="px-4 py-3 text-xs">${a.role === 'admin' ? '<span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold">مدير رئيسي</span>' : `فرع: ${a.branch}`}</td>
+                    <td class="px-4 py-3 text-center">
+                        ${a.username === 'admin' ? '<span class="text-xs text-slate-400">أساسي</span>' : `<button onclick="deleteAccount(${i})" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"><i class="fa-solid fa-trash"></i></button>`}
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        async function syncAccountsFromLogin() {
+            const urlInput = document.getElementById('loginWebhookUrl');
+            const statusEl = document.getElementById('loginSyncStatus');
+            const url = (urlInput ? urlInput.value.trim() : '') || state.sheetWebhookUrl;
+            if (!url) return;
+            state.sheetWebhookUrl = url;
+            saveState(false);
+            if (statusEl) statusEl.textContent = 'جاري جلب الحسابات والبيانات...';
+            try {
+                const data = await smartFetchSheetData(url);
+                if (data && typeof data === 'object' && Array.isArray(data.accounts)) {
+                    state = { ...state, ...data, sheetWebhookUrl: url };
+                    saveState(false);
+                    updateConnectionLight('connected', 'مرتبط بالسحابة');
+                    if (statusEl) statusEl.textContent = 'تم جلب الحسابات والبيانات بنجاح ✓';
+                } else {
+                    if (statusEl) statusEl.textContent = 'الرابط متصل (لا توجد بيانات محفوظة بعد)';
+                }
+            } catch (err) {
+                updateConnectionLight('error', 'فشل الجلب');
+                if (statusEl) statusEl.textContent = 'تعذر الجلب تلقائياً — تأكد من صلاحية Anyone أو افتح التطبيق بعد رفعه';
+            }
+        }
+        async function syncPushToSheets(isSilent = false) {
+            if (!state.sheetWebhookUrl) {
+                if (!isSilent) showToast('يرجى إدخال رابط Google Sheets أولاً من الإعدادات', true);
+                return;
+            }
+            updateConnectionLight('syncing', isSilent ? 'جاري الحفظ السحابي...' : 'جاري الرفع...');
+            try {
+                await fetch(state.sheetWebhookUrl, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ payload: state })
+                });
+                updateConnectionLight('connected', 'مرتبط ومُزامَن');
+                if (!isSilent) showToast('تم إرسال البيانات إلى Google Sheets بنجاح');
+            } catch (err) {
+                const isFetchErr = err && (err.name === 'TypeError' || String(err.message).includes('Failed to fetch'));
+                updateConnectionLight('error', 'فشل الإرسال');
+                if (!isSilent) {
+                    showToast(
+                        isFetchErr
+                            ? 'وضع المعاينة يمنع الإرسال المباشر — جرّب بعد رفع التطبيق أو فتح الملف في المتصفح'
+                            : ('فشل الإرسال: ' + (err.message || 'تعذر الاتصال')),
+                        true
+                    );
+                }
+            }
+        }
+
+        async function syncPullFromSheets() {
+            if (!state.sheetWebhookUrl) return showToast('يرجى إدخال رابط Google Sheets أولاً من الإعدادات', true);
+            updateConnectionLight('syncing', 'جاري الجلب...');
+            try {
+                const data = await smartFetchSheetData(state.sheetWebhookUrl);
+                if (data && typeof data === 'object' && Array.isArray(data.workers)) {
+                    state = { ...state, ...data, sheetWebhookUrl: state.sheetWebhookUrl };
+                    saveState(false);
+                    refreshAll();
+                    updateConnectionLight('connected', 'مرتبط بالسحابة');
+                    showToast('تم جلب آخر البيانات من Google Sheets');
+                } else {
+                    updateConnectionLight('connected', 'مرتبط (لا توجد بيانات)');
+                    showToast('لا توجد بيانات محفوظة بعد في Google Sheets', true);
+                }
+            } catch (err) {
+                updateConnectionLight('error', 'فشل الجلب');
+                showToast('فشل الجلب: ' + (err.message || 'تعذر الاتصال'), true);
+            }
+        }
+
+        async function syncAllNow() {
+            if (!state.sheetWebhookUrl) return showToast('غير مرتبط بـ Google Sheets بعد', true);
+            await syncPullFromSheets();
+        }
+
+        function renderDashboard() {
+            const isBranchUser = currentUser && currentUser.role === 'branch';
+            const selBranch = isBranchUser ? currentUser.branch : ((document.getElementById('dashBranchFilter') || {}).value || 'ALL');
+            const workers = selBranch === 'ALL' ? (state.workers || []) : (state.workers || []).filter(w => w.branch === selBranch);
+            const workerIds = new Set(workers.map(w => w.id));
+            const withdrawals = (state.withdrawals || []).filter(x => workerIds.has(x.workerId));
+
+            let totalEarned = 0, totalWithdrawals = 0, totalRemaining = 0, totalOwed = 0, owedCount = 0;
+            const labels = [], earnedData = [], withdrawnData = [], balanceData = [];
+            const typeTotals = { 'عجز': 0, 'سحبية نقدية': 0, 'أغراض من المحل': 0, 'تحويل': 0 };
+
+            workers.forEach(w => {
+                const f = getWorkerFinance(w);
+                totalEarned += f.totalEarned;
+                totalWithdrawals += f.totalWithdrawn;
+                if (f.balance > 0) totalRemaining += f.balance;
+                else if (f.balance < 0) { totalOwed += Math.abs(f.balance); owedCount++; }
+                labels.push(w.name.split(' ').slice(0, 2).join(' '));
+                earnedData.push(f.totalEarned);
+                withdrawnData.push(f.totalWithdrawn);
+                balanceData.push(f.balance);
+            });
+
+            withdrawals.forEach(x => {
+                if (typeTotals[x.type] !== undefined) typeTotals[x.type] += Number(x.amount || 0);
+            });
+
+            document.getElementById('kpiWorkers').textContent = workers.length;
+            document.getElementById('kpiBranchesCount').textContent = selBranch === 'ALL' ? `في ${state.branches.length} فروع` : selBranch;
+            document.getElementById('kpiTotalEarned').textContent = `${fmt(totalEarned)} ر.س`;
+            document.getElementById('kpiTotalWithdrawals').textContent = `${fmt(totalWithdrawals)} ر.س`;
+            document.getElementById('kpiWithdrawalsCount').textContent = `${withdrawals.length} عملية مسجلة`;
+            document.getElementById('kpiTotalRemaining').textContent = `${fmt(totalRemaining)} ر.س`;
+            document.getElementById('kpiTotalOwed').textContent = `${fmt(totalOwed)} ر.س`;
+            document.getElementById('kpiOwedWorkersCount').textContent = `${owedCount} عمال عليهم رصيد`;
+
+            if (typeof Chart === 'undefined') return;
+
+            const wCanvas = document.getElementById('workerChart');
+            if (wCanvas) {
+                const wrapper = document.getElementById('workerChartWrapper');
+                if (wrapper) wrapper.style.minWidth = Math.max(320, workers.length * 90) + 'px';
+                if (charts.worker) charts.worker.destroy();
+                charts.worker = new Chart(wCanvas, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: [
+                            { label: 'المستحقات (له)', data: earnedData, backgroundColor: '#4f46e5', borderRadius: 6 },
+                            { label: 'السحبيات', data: withdrawnData, backgroundColor: '#f59e0b', borderRadius: 6 },
+                            { label: 'الرصيد النهائي', data: balanceData, backgroundColor: balanceData.map(v => v >= 0 ? '#10b981' : '#e11d48'), borderRadius: 6 }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { position: 'top', labels: { font: { family: 'Tajawal', size: 11 } } } },
+                        scales: { y: { beginAtZero: true } }
+                    }
+                });
+            }
+
+            const tCanvas = document.getElementById('typeChart');
+            if (tCanvas) {
+                if (charts.type) charts.type.destroy();
+                const tKeys = Object.keys(typeTotals);
+                const tVals = tKeys.map(k => typeTotals[k]);
+                charts.type = new Chart(tCanvas, {
+                    type: 'doughnut',
+                    data: {
+                        labels: tKeys,
+                        datasets: [{ data: tVals, backgroundColor: tKeys.map(k => TYPE_STYLES[k].color), borderWidth: 2, borderColor: '#fff' }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } }
+                    }
+                });
+                const listEl = document.getElementById('typeSummaryList');
+                if (listEl) {
+                    listEl.innerHTML = tKeys.map(k => `
+                        <div class="flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100">
+                            <span class="flex items-center gap-1.5 font-semibold text-slate-700"><span class="w-2.5 h-2.5 rounded-full" style="background:${TYPE_STYLES[k].color}"></span>${k}</span>
+                            <span class="font-bold text-slate-800">${fmt(typeTotals[k])}</span>
+                        </div>
+                    `).join('');
+                }
+            }
+
+            const bCanvas = document.getElementById('branchChart');
+            if (bCanvas) {
+                if (charts.branch) charts.branch.destroy();
+                const bLabels = isBranchUser ? [currentUser.branch] : state.branches;
+                const bEarned = bLabels.map(bn => state.workers.filter(w => w.branch === bn).reduce((s, w) => s + getWorkerFinance(w).totalEarned, 0));
+                const bWith = bLabels.map(bn => state.workers.filter(w => w.branch === bn).reduce((s, w) => s + getWorkerFinance(w).totalWithdrawn, 0));
+                charts.branch = new Chart(bCanvas, {
+                    type: 'bar',
+                    data: {
+                        labels: bLabels,
+                        datasets: [
+                            { label: 'إجمالي الرواتب', data: bEarned, backgroundColor: '#6366f1', borderRadius: 6 },
+                            { label: 'إجمالي السحبيات', data: bWith, backgroundColor: '#f59e0b', borderRadius: 6 }
+                        ]
+                    },
+                    options: {
+                        indexAxis: window.innerWidth < 640 ? 'y' : 'x',
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { position: 'top', labels: { font: { family: 'Tajawal', size: 11 } } } }
+                    }
+                });
+            }
+        }
+
+        function renderWorkersTable() {
+            const tbody = document.getElementById('workersTableBody');
+            if (!tbody) return;
+            const isBranchUser = currentUser && currentUser.role === 'branch';
+            const isAdmin = !isBranchUser;
+            const search = (document.getElementById('workerSearch').value || '').trim().toLowerCase();
+            const b = isBranchUser ? currentUser.branch : ((document.getElementById('workerBranchFilter') || {}).value || 'ALL');
+
+            const rows = (state.workers || []).filter(w => {
+                if (b !== 'ALL' && w.branch !== b) return false;
+                if (search && !(w.name.toLowerCase().includes(search) || String(w.empNo).includes(search) || (w.title || '').toLowerCase().includes(search))) return false;
+                return true;
+            });
+
+            if (rows.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="9" class="text-center py-8 text-slate-400">لا يوجد عمال مطابقون</td></tr>';
+                return;
+            }
+            tbody.innerHTML = rows.map(w => {
+                const allow = Number(w.housing || 0) + Number(w.transport || 0) + Number(w.otherAllow || 0);
+                const fixed = Number(w.basic || 0) + allow;
+                const statusClass = w.status === 'على رأس العمل' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700';
+                return `<tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 font-mono text-xs text-slate-600">${w.empNo}</td>
+                    <td class="px-4 py-3 font-bold text-slate-800">${w.name}</td>
+                    <td class="px-4 py-3 text-xs text-slate-600">${w.title || '-'}</td>
+                    <td class="px-4 py-3 text-xs text-slate-600">${w.branch}</td>
+                    <td class="px-4 py-3 font-semibold">${fmt(w.basic)} ر.س</td>
+                    <td class="px-4 py-3 text-slate-600">${fmt(allow)} ر.س</td>
+                    <td class="px-4 py-3 font-extrabold text-indigo-700">${fmt(fixed)} ر.س</td>
+                    <td class="px-4 py-3"><span class="px-2.5 py-1 rounded-full text-xs font-bold ${statusClass}">${w.status}</span></td>
+                    <td class="px-4 py-3 text-center whitespace-nowrap">
+                        <button onclick="openWorkerModal('${w.id}')" class="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg" title="تعديل"><i class="fa-solid fa-pen-to-square"></i></button>
+                        ${isAdmin ? `<button onclick="deleteWorker('${w.id}')" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg" title="حذف"><i class="fa-solid fa-trash"></i></button>` : ''}
+                    </td>
+                </tr>`;
+            }).join('');
+        }
+
+        function deductFromAdvance(workerId) {
+            const w = state.workers.find(x => x.id === workerId);
+            if (!w || Number(w.advanceBalance || 0) <= 0) return;
+            const fin = getWorkerFinance(w);
+            const suggest = Math.min(Number(w.advanceBalance || 0), Math.max(0, fin.balance > 0 ? fin.balance : Number(w.advanceBalance || 0)));
+            if (suggest <= 0) return showToast('لا يوجد رصيد موجب للخصم منه', true);
+            w.advanceBalance = Math.max(0, Number(w.advanceBalance || 0) - suggest);
+            state.withdrawals.unshift({
+                id: 't' + Date.now(),
+                workerId: w.id,
+                date: new Date().toISOString().split('T')[0],
+                type: 'خصم من السلفة',
+                amount: suggest,
+                note: 'خصم تلقائي من مخزون السلف التراكمي'
+            });
+            saveState();
+            refreshAll();
+            showToast(`تم خصم ${fmt(suggest)} ر.س من مخزون السلفة`);
+        }
+
+        function togglePaidStatus(workerId) {
+            state.paidStatus[workerId] = !state.paidStatus[workerId];
+            saveState();
+            renderPayrollTable();
+            showToast(state.paidStatus[workerId] ? 'تم تحديث الحالة إلى: تم الصرف' : 'تم تحديث الحالة إلى: قيد الانتظار');
+        }
+
+        function sendWhatsAppStatement(workerId) {
+            const w = state.workers.find(x => x.id === workerId);
+            if (!w) return;
+            const f = getWorkerFinance(w);
+            let phone = String(w.phone || '').replace(/\D/g, '');
+            if (phone.startsWith('0')) phone = '966' + phone.slice(1);
+            const msg = [
+                `كشف حساب راتب - ${w.branch}`,
+                `الاسم: ${w.name}`,
+                `الحالة: ${w.status}`,
+                `إجمالي المستحقات: ${fmt(f.totalEarned)} ر.س`,
+                `إجمالي السحبيات: ${fmt(f.totalWithdrawn)} ر.س`,
+                f.absenceDays > 0 ? `أيام الغياب: ${f.absenceDays} (خصم: ${fmt(f.absenceDeduction)} ر.س)` : '',
+                `مخزون السلف المتبقي: ${fmt(f.advanceBalance)} ر.س`,
+                f.balance >= 0 ? `الصافي (باقي لك): ${fmt(f.balance)} ر.س` : `الصافي (عليك مطلوب): ${fmt(Math.abs(f.balance))} ر.س`
+            ].filter(Boolean).join('\n');
+            window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
+        }
+
+        function confirmClearAll() {
+            if (currentUser && currentUser.role !== 'admin') return showToast('الحذف مصرح للحساب الرئيسي فقط', true);
+            requirePin('مسح جميع البيانات وإعادة التهيئة', () => {
+                state.workers = [];
+                state.withdrawals = [];
+                state.overtime = {};
+                state.absences = {};
+                state.paidStatus = {};
+                saveState();
+                refreshAll();
+                showToast('تم مسح جميع البيانات');
+            });
+        }
+
+        function openWorkerModal(id = null) {
+            populateDropdowns();
+            document.getElementById('workerForm').reset();
+            document.getElementById('editWorkerId').value = id || '';
+            document.getElementById('workerModalTitle').textContent = id ? 'تعديل بيانات العامل' : 'إضافة عامل جديد';
+            if (id) {
+                const w = state.workers.find(x => x.id === id);
+                if (w) {
+                    document.getElementById('fEmpNo').value = w.empNo;
+                    document.getElementById('fName').value = w.name;
+                    document.getElementById('fPhone').value = w.phone || '';
+                    document.getElementById('fTitle').value = w.title || '';
+                    document.getElementById('fBranch').value = w.branch;
+                    document.getElementById('fHireDate').value = w.hireDate || '';
+                    document.getElementById('fStatus').value = w.status;
+                    document.getElementById('fBasic').value = w.basic;
+                    document.getElementById('fHousing').value = w.housing;
+                    document.getElementById('fTransport').value = w.transport;
+                    document.getElementById('fOtherAllow').value = w.otherAllow;
+                    document.getElementById('fAdvanceBalance').value = w.advanceBalance || 0;
+                    document.getElementById('fIban').value = w.iban || '';
+                }
+            }
+            document.getElementById('workerModal').classList.remove('hidden');
+        }
+
+        function closeWorkerModal() {
+            document.getElementById('workerModal').classList.add('hidden');
+        }
+
+        function saveWorker(e) {
+            e.preventDefault();
+            const id = document.getElementById('editWorkerId').value;
+            const data = {
+                id: id || ('w' + Date.now()),
+                empNo: document.getElementById('fEmpNo').value.trim(),
+                name: document.getElementById('fName').value.trim(),
+                phone: document.getElementById('fPhone').value.trim(),
+                title: document.getElementById('fTitle').value.trim(),
+                branch: document.getElementById('fBranch').value,
+                hireDate: document.getElementById('fHireDate').value,
+                status: document.getElementById('fStatus').value,
+                basic: Number(document.getElementById('fBasic').value || 0),
+                housing: Number(document.getElementById('fHousing').value || 0),
+                transport: Number(document.getElementById('fTransport').value || 0),
+                otherAllow: Number(document.getElementById('fOtherAllow').value || 0),
+                advanceBalance: Number(document.getElementById('fAdvanceBalance').value || 0),
+                iban: document.getElementById('fIban').value.trim()
+            };
+            if (id) {
+                const idx = state.workers.findIndex(x => x.id === id);
+                if (idx > -1) state.workers[idx] = data;
+            } else {
+                state.workers.push(data);
+            }
+            saveState();
+            closeWorkerModal();
+            refreshAll();
+            showToast(id ? 'تم تحديث بيانات العامل' : 'تمت إضافة العامل بنجاح');
+        }
+
+        function deleteWorker(id) {
+            if (currentUser && currentUser.role !== 'admin') return showToast('الحذف مصرح للحساب الرئيسي فقط', true);
+            state.workers = state.workers.filter(w => w.id !== id);
+            state.withdrawals = state.withdrawals.filter(x => x.workerId !== id);
+            saveState();
+            refreshAll();
+            showToast('تم حذف العامل وسحبياته المرتبطة');
+        }
+
+        function openBranchModal() {
+            renderBranchesList();
+            document.getElementById('branchModal').classList.remove('hidden');
+        }
+        function closeBranchModal() {
+            document.getElementById('branchModal').classList.add('hidden');
+        }
+        function renderBranchesList() {
+            const isAdmin = currentUser && currentUser.role === 'admin';
+            document.getElementById('branchesList').innerHTML = state.branches.map((b, i) => `
+                <li class="py-2.5 flex items-center justify-between text-sm">
+                    <span class="font-medium text-slate-700">${b}</span>
+                    ${isAdmin ? `<button onclick="removeBranch(${i})" class="text-rose-500 hover:bg-rose-50 px-2 py-1 rounded-lg text-xs">حذف</button>` : ''}
+                </li>
+            `).join('');
+        }
+        function addBranch() {
+            const input = document.getElementById('newBranchName');
+            const name = input.value.trim();
+            if (!name || state.branches.includes(name)) return;
+            state.branches.push(name);
+            input.value = '';
+            saveState();
+            renderBranchesList();
+            populateDropdowns();
+            showToast('تمت إضافة الفرع الجديد');
+        }
+        function removeBranch(idx) {
+            if (currentUser && currentUser.role !== 'admin') return showToast('الحذف مصرح للحساب الرئيسي فقط', true);
+            if (state.branches.length <= 1) return showToast('يجب الإبقاء على فرع واحد على الأقل', true);
+            state.branches.splice(idx, 1);
+            saveState();
+            renderBranchesList();
+            refreshAll();
+        }
+
+        function saveWithdrawal(e) {
+            e.preventDefault();
+            const workerId = document.getElementById('wWorkerId').value;
+            if (!workerId) return showToast('يرجى إضافة عامل أولاً', true);
+            const type = document.querySelector('input[name="wType"]:checked').value;
+            const amount = Number(document.getElementById('wAmount').value);
+            const w = state.workers.find(x => x.id === workerId);
+            if (type === 'سلفة تراكمية' && w) {
+                w.advanceBalance = Number(w.advanceBalance || 0) + amount;
+            }
+            state.withdrawals.unshift({
+                id: 't' + Date.now(),
+                workerId,
+                date: document.getElementById('wDate').value,
+                amount,
+                type,
+                note: document.getElementById('wNote').value.trim()
+            });
+            document.getElementById('wAmount').value = '';
+            document.getElementById('wNote').value = '';
+            saveState();
+            refreshAll();
+            showToast(`تم تسجيل (${type}) بنجاح`);
+        }
+
+        function deleteWithdrawal(id) {
+            if (currentUser && currentUser.role !== 'admin') return showToast('الحذف مصرح للحساب الرئيسي فقط', true);
+            state.withdrawals = state.withdrawals.filter(x => x.id !== id);
+            saveState();
+            refreshAll();
+            showToast('تم حذف العملية');
+        }
+
+        function renderWithdrawalsTable() {
+            const isBranchUser = currentUser && currentUser.role === 'branch';
+            const isAdmin = !isBranchUser;
+            const wfW = document.getElementById('wfWorker').value || 'ALL';
+            const wfB = isBranchUser ? currentUser.branch : (document.getElementById('wfBranch').value || 'ALL');
+            const wfT = document.getElementById('wfType').value || 'ALL';
+
+            const rows = state.withdrawals.filter(x => {
+                const w = state.workers.find(item => item.id === x.workerId);
+                if (!w) return false;
+                if (wfW !== 'ALL' && x.workerId !== wfW) return false;
+                if (wfB !== 'ALL' && w.branch !== wfB) return false;
+                if (wfT !== 'ALL' && x.type !== wfT) return false;
+                return true;
+            });
+
+            const tbody = document.getElementById('withdrawalsTableBody');
+            if (rows.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="text-center py-8 text-slate-400">لا توجد سحبيات مسجلة</td></tr>`;
+                return;
+            }
+            tbody.innerHTML = rows.map(x => {
+                const w = state.workers.find(item => item.id === x.workerId);
+                const s = TYPE_STYLES[x.type] || TYPE_STYLES['سحبية نقدية'];
+                return `<tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 font-mono text-xs text-slate-600">${x.date}</td>
+                    <td class="px-4 py-3 font-bold text-slate-800">${w.name}</td>
+                    <td class="px-4 py-3 text-xs text-slate-600">${w.branch}</td>
+                    <td class="px-4 py-3">
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${s.bg} ${s.text} ${s.border}">
+                            <i class="fa-solid ${s.icon}"></i> ${x.type}
+                        </span>
+                    </td>
+                    <td class="px-4 py-3 font-extrabold text-slate-800">${fmt(x.amount)} ر.س</td>
+                    <td class="px-4 py-3 text-xs text-slate-500">${x.note || '-'}</td>
+                    <td class="px-4 py-3 text-center">
+                        ${isAdmin ? `<button onclick="deleteWithdrawal('${x.id}')" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg"><i class="fa-solid fa-trash"></i></button>` : `<span class="text-[11px] text-slate-400">للمدير فقط</span>`}
+                    </td>
+                </tr>`;
+            }).join('');
+        }
+
+        function updateOvertime(workerId, val) {
+            state.overtime[workerId] = Number(val || 0);
+            saveState();
+            renderPayrollTable();
+            renderDashboard();
+        }
+
+        function updateAbsence(workerId, val) {
+            if (!state.absences) state.absences = {};
+            state.absences[workerId] = Math.max(0, Number(val || 0));
+            saveState();
+            renderPayrollTable();
+            renderDashboard();
+        }
+
+        function renderPayrollTable() {
+            const isBranchUser = currentUser && currentUser.role === 'branch';
+            const b = isBranchUser ? currentUser.branch : (document.getElementById('payrollBranchFilter').value || 'ALL');
+            const sort = document.getElementById('payrollSort').value || 'DEFAULT';
+            let workers = b === 'ALL' ? [...state.workers] : state.workers.filter(w => w.branch === b);
+
+            if (sort === 'DESC') {
+                workers.sort((a, z) => getWorkerFinance(z).balance - getWorkerFinance(a).balance);
+            } else if (sort === 'ASC') {
+                workers.sort((a, z) => getWorkerFinance(a).balance - getWorkerFinance(z).balance);
+            }
+
+            const tbody = document.getElementById('payrollTableBody');
+            const tfoot = document.getElementById('payrollTableFoot');
+            let sumEarned = 0, sumOT = 0, sumAbsDed = 0, sumAdvance = 0, sumWithdrawn = 0, sumBalance = 0;
+
+            tbody.innerHTML = workers.map(w => {
+                const fin = getWorkerFinance(w);
+                sumEarned += fin.totalEarned;
+                sumOT += fin.ot;
+                sumAbsDed += fin.absenceDeduction;
+                sumAdvance += fin.advanceBalance;
+                sumWithdrawn += fin.totalWithdrawn;
+                sumBalance += fin.balance;
+
+                let balHtml = '';
+                if (fin.balance > 0) {
+                    balHtml = `<span class="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 font-extrabold text-xs inline-block">باقي له: ${fmt(fin.balance)} ر.س</span>`;
+                } else if (fin.balance < 0) {
+                    balHtml = `<span class="px-3 py-1.5 rounded-xl bg-rose-100 text-rose-800 font-extrabold text-xs inline-block">عليه (مطلوب): ${fmt(Math.abs(fin.balance))} ر.س</span>`;
+                } else {
+                    balHtml = `<span class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs inline-block">مُصفّى: 0 ر.س</span>`;
+                }
+
+                const breakdown = Object.entries(fin.byType).filter(([,v]) => v > 0).map(([k, v]) => {
+                    const s = TYPE_STYLES[k];
+                    return `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${s.bg} ${s.text}">${k}: ${fmt(v)}</span>`;
+                }).join(' ') || '<span class="text-xs text-slate-400">لا يوجد</span>';
+
+                const paid = !!state.paidStatus[w.id];
+                return `<tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3">
+                        <div class="font-bold text-slate-800">${w.name} ${fin.isStopped ? `<span class="text-[10px] bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded font-bold mr-1">${w.status}</span>` : ''}</div>
+                        <div class="text-xs text-slate-500">${w.branch}</div>
+                    </td>
+                    <td class="px-4 py-3 font-bold text-indigo-700">${fmt(fin.totalEarned)} ر.س</td>
+                    <td class="px-4 py-3">
+                        <input type="number" min="0" value="${fin.ot}" ${fin.isStopped ? 'disabled' : ''} onchange="updateOvertime('${w.id}', this.value)" class="w-20 px-2 py-1 border border-slate-200 rounded-lg text-xs font-bold bg-slate-50 disabled:opacity-50">
+                    </td>
+                    <td class="px-4 py-3">
+                        <div class="flex flex-col gap-1">
+                            <input type="number" min="0" max="31" value="${fin.absenceDays}" ${fin.isStopped ? 'disabled' : ''} onchange="updateAbsence('${w.id}', this.value)" class="w-16 px-2 py-1 border border-rose-200 rounded-lg text-xs font-bold bg-rose-50/50 text-rose-800 disabled:opacity-50" title="عدد أيام الغياب">
+                            ${fin.absenceDeduction > 0 ? `<span class="text-[10px] font-bold text-rose-600">خصم: ${fmt(fin.absenceDeduction)} ر.س</span>` : `<span class="text-[10px] text-slate-400">يوم</span>`}
+                        </div>
+                    </td>
+                    <td class="px-4 py-3 max-w-xs"><div class="flex flex-wrap gap-1">${breakdown}</div></td>
+                    <td class="px-4 py-3">
+                        <div class="font-bold text-indigo-800">${fmt(fin.advanceBalance)} ر.س</div>
+                        ${fin.advanceBalance > 0 ? `<button onclick="deductFromAdvance('${w.id}')" class="mt-1 text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded font-bold">خصم من السلفة</button>` : ''}
+                    </td>
+                    <td class="px-4 py-3 font-bold text-amber-600">${fmt(fin.totalWithdrawn)} ر.س</td>
+                    <td class="px-4 py-3 whitespace-nowrap">${balHtml}</td>
+                    <td class="px-4 py-3 text-center whitespace-nowrap space-x-1 space-x-reverse">
+                        <button onclick="sendWhatsAppStatement('${w.id}')" class="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg" title="إرسال كشف حساب واتساب"><i class="fa-brands fa-whatsapp text-lg"></i></button>
+                        <button onclick="togglePaidStatus('${w.id}')" class="px-3 py-1.5 rounded-xl text-xs font-bold transition ${paid ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-800 hover:bg-amber-200'}">
+                            ${paid ? '<i class="fa-solid fa-check ml-1"></i> تم الصرف' : '<i class="fa-solid fa-clock ml-1"></i> قيد الانتظار'}
+                        </button>
+                    </td>
+                </tr>`;
+            }).join('');
+
+            tfoot.innerHTML = `<tr>
+                <td class="px-4 py-3.5">الإجمالي (${workers.length} عمال)</td>
+                <td class="px-4 py-3.5">${fmt(sumEarned)} ر.س</td>
+                <td class="px-4 py-3.5">${fmt(sumOT)} ر.س</td>
+                <td class="px-4 py-3.5 text-rose-300">${fmt(sumAbsDed)} ر.س</td>
+                <td class="px-4 py-3.5">-</td>
+                <td class="px-4 py-3.5">${fmt(sumAdvance)} ر.س</td>
+                <td class="px-4 py-3.5">${fmt(sumWithdrawn)} ر.س</td>
+                <td class="px-4 py-3.5">${sumBalance >= 0 ? 'صافي باقي: ' + fmt(sumBalance) : 'صافي مطلوب: ' + fmt(Math.abs(sumBalance))} ر.س</td>
+                <td class="px-4 py-3.5"></td>
+            </tr>`;
+        }
+
+        function downloadCSV(filename, headers, rows) {
+            const csv = [headers.join(','), ...rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))].join('\n');
+            const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.click();
+            showToast(`تم تصدير ${filename}`);
+        }
+
+        function exportWorkersCSV() {
+            const headers = ['الرقم', 'الاسم الكامل', 'المسمى الوظيفي', 'الفرع/الموقع', 'تاريخ التعيين', 'الراتب الأساسي', 'بدل السكن', 'بدل المواصلات', 'بدلات أخرى', 'إجمالي الراتب الثابت', 'الآيبان', 'الحالة'];
+            const rows = state.workers.map(w => [w.empNo, w.name, w.title, w.branch, w.hireDate, w.basic, w.housing, w.transport, w.otherAllow, getWorkerFixedTotal(w), w.iban, w.status]);
+            downloadCSV('بيانات_العمال.csv', headers, rows);
+        }
+
+        function exportPayrollCSV() {
+            const headers = ['الرقم', 'الاسم الكامل', 'الفرع', 'الراتب الثابت', 'عمل إضافي', 'إجمالي المستحقات', 'إجمالي السحبيات', 'الرصيد النهائي', 'التوضيح', 'حالة الصرف'];
+            const rows = state.workers.map(w => {
+                const f = getWorkerFinance(w);
+                const statusText = f.balance > 0 ? `باقي له ${f.balance}` : f.balance < 0 ? `عليه ${Math.abs(f.balance)}` : 'مصفى';
+                return [w.empNo, w.name, w.branch, f.fixed, f.ot, f.totalEarned, f.totalWithdrawn, f.balance, statusText, state.paidStatus[w.id] ? 'تم الصرف' : 'قيد الانتظار'];
+            });
+            downloadCSV('مسير_الرواتب_الشهري.csv', headers, rows);
+        }
+
+        function exportWithdrawalsCSV() {
+            const headers = ['التاريخ', 'العامل', 'الفرع', 'نوع السحبة', 'المبلغ (ر.س)', 'ملاحظات'];
+            const rows = state.withdrawals.map(x => {
+                const w = state.workers.find(i => i.id === x.workerId);
+                return [x.date, w ? w.name : '', w ? w.branch : '', x.type, x.amount, x.note];
+            });
+            downloadCSV('سجل_السحبيات_التفصيلي.csv', headers, rows);
+        }
+
+        function copyPayrollForSheets() {
+            const lines = state.workers.map(w => {
+                const f = getWorkerFinance(w);
+                return [w.empNo, w.name, w.branch, f.totalEarned, f.totalWithdrawn, f.balance, state.paidStatus[w.id] ? 'تم الصرف' : 'قيد الانتظار'].join('\t');
+            }).join('\n');
+            const ta = document.createElement('textarea');
+            ta.value = lines;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            showToast('تم نسخ الصفوف، يمكنك لصقها مباشرة في Google Sheets');
+        }
+
+        function refreshAll() {
+            populateDropdowns();
+            renderDashboard();
+            renderWorkersTable();
+            renderWithdrawalsTable();
+            renderPayrollTable();
+            renderAccountsTable();
+        }
+
+        window.onload = function () {
+            document.getElementById('wDate').value = new Date().toISOString().split('T')[0];
+            loadState();
+            const loginUrlInput = document.getElementById('loginWebhookUrl');
+            if (loginUrlInput && state.sheetWebhookUrl) {
+                loginUrlInput.value = state.sheetWebhookUrl;
+            }
+            updateConnectionLight(state.sheetWebhookUrl ? 'connected' : 'disconnected', state.sheetWebhookUrl ? 'مرتبط بالسحابة' : 'غير مرتبط');
+            const savedSession = localStorage.getItem(SESSION_KEY);
+            if (savedSession) {
+                try { currentUser = JSON.parse(savedSession); } catch (e) { currentUser = null; }
+            }
+            applyUserSession();
+            setupPWAManifest();
+            if (state.sheetWebhookUrl && state.sheetWebhookUrl.includes('script.google.com/macros/s/')) {
+                if (currentUser) {
+                    syncPullFromSheets();
+                } else {
+                    syncAccountsFromLogin();
+                }
+            }
+        };
+
+        let deferredPrompt = null;
+        function setupPWAManifest() {
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('./sw.js').catch(() => {});
+            }
+        }
+
+        window.addEventListener('beforeinstallprompt', (e) => {
+            e.preventDefault();
+            deferredPrompt = e;
+            const btn = document.getElementById('installAppBtn');
+            if (btn) btn.classList.remove('hidden');
+        });
+
+        async function installPWA() {
+            if (!deferredPrompt) return showToast('من متصفح هاتفك اختر: إضافة إلى الشاشة الرئيسية');
+            deferredPrompt.prompt();
+            await deferredPrompt.userChoice;
+            deferredPrompt = null;
+            const btn = document.getElementById('installAppBtn');
+            if (btn) btn.classList.add('hidden');
+        }
+
+        let resizeTimer;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (!document.getElementById('tab-dashboard').classList.contains('hidden')) {
+                    renderDashboard();
+                }
+            }, 200);
+        });
+    </script>
+
+    <!-- شريط تنقل سفلي ثابت للهاتف (Mobile Bottom Navigation) -->
+    <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-lg grid grid-cols-5 px-1 py-1.5">
+        <button onclick="switchTab('dashboard')" data-tab="dashboard" class="nav-btn-mob flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-bold bg-indigo-600 text-white transition">
+            <i class="fa-solid fa-chart-pie text-sm mb-0.5"></i>
+            <span>الرئيسية</span>
+        </button>
+        <button onclick="switchTab('workers')" data-tab="workers" class="nav-btn-mob flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-bold bg-slate-800 text-slate-200 transition">
+            <i class="fa-solid fa-users text-sm mb-0.5"></i>
+            <span>العمال</span>
+        </button>
+        <button onclick="switchTab('withdrawals')" data-tab="withdrawals" class="nav-btn-mob flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-bold bg-slate-800 text-slate-200 transition">
+            <i class="fa-solid fa-hand-holding-dollar text-sm mb-0.5"></i>
+            <span>سحبيات</span>
+        </button>
+        <button onclick="switchTab('payroll')" data-tab="payroll" class="nav-btn-mob flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-bold bg-slate-800 text-slate-200 transition">
+            <i class="fa-solid fa-file-invoice-dollar text-sm mb-0.5"></i>
+            <span>المسير</span>
+        </button>
+        <button onclick="switchTab('export')" data-tab="export" class="nav-btn-mob flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-bold bg-slate-800 text-slate-200 transition">
+            <i class="fa-solid fa-file-excel text-sm mb-0.5"></i>
+            <span>تصدير</span>
+        </button>
+    </nav>
+</body>
+</html>
